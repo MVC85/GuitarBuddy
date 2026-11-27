@@ -401,6 +401,8 @@
         }
         #audioDropZone.drag-over { background: var(--theme-primary-soft); outline: 1px dashed var(--theme-primary); }
         #audioSeek, #audioVolume { accent-color: var(--theme-primary); }
+        #audioWaveform { display:block; width:100%; height:24px; border-radius:5px; background:rgba(15,23,42,.72); }
+        #audioWaveform:focus-visible { outline:1px solid var(--theme-primary); outline-offset:2px; }
         #audioPlayer { position: relative; overflow: visible; }
         #audioPlaylistPanel { position: absolute; top: calc(100% + 8px); right: 0; z-index: 1200; width: min(420px, calc(100vw - 24px)); max-height:  min(55vh, 420px); overflow: auto; background: #0f172a; border: 1px solid #334155; border-radius: 12px; box-shadow: 0 14px 35px rgba(0,0,0,.45); padding: 10px; }
         #audioPlaylistPanel button { cursor: pointer; }
@@ -431,6 +433,7 @@
                         <div id="audioTrackName" class="text-xs font-semibold text-slate-200 truncate">Arraste arquivos de áudio aqui</div>
                         <div class="flex items-center gap-2"><span id="audioAlbumKey" class="text-[9px] text-indigo-300 font-mono shrink-0">Álbum: —</span><span id="audioStatus" class="text-[9px] text-slate-500 truncate">MP3 · FLAC · WAV · OGG · M4A</span></div>
                     </div>
+                    <canvas id="audioWaveform" aria-label="Forma de onda do áudio" role="img"></canvas>
                     <div class="flex items-center gap-2 mt-1"><span id="audioCurrentTime" class="text-[9px] text-slate-500 font-mono w-8">0:00</span><input id="audioSeek" type="range" min="0" max="1000" value="0" class="flex-1 min-w-0 h-1 accent-indigo-500 cursor-pointer"><span id="audioDuration" class="text-[9px] text-slate-500 font-mono w-8 text-right">0:00</span></div>
                 </div>
                 <div class="hidden md:flex items-center gap-1 shrink-0" title="Volume">
@@ -2123,6 +2126,10 @@
         let audioPlaylist = [];
         let audioIndex = -1;
         let audioObjectUrl = null;
+        let audioContext = null;
+        let audioAnalyser = null;
+        let audioSourceNode = null;
+        let waveformFrame = 0;
 
         function formatAudioTime(seconds) {
             if (!Number.isFinite(seconds)) return '0:00';
@@ -2265,11 +2272,83 @@
             if (audioIndex < 0) loadAudioTrack(0, false);
         }
 
+        function setupAudioWaveform() {
+            const canvas = document.getElementById('audioWaveform');
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return;
+            const resize = () => {
+                const rect = canvas.getBoundingClientRect();
+                const dpr = Math.max(1, window.devicePixelRatio || 1);
+                canvas.width = Math.max(1, Math.round(rect.width * dpr));
+                canvas.height = Math.max(1, Math.round(rect.height * dpr));
+                ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                drawAudioWaveform();
+            };
+            window.addEventListener('resize', resize);
+            resize();
+        }
+
+        function ensureAudioAnalyser() {
+            const audio = document.getElementById('audioElement');
+            if (audioAnalyser) return audioContext && audioContext.state === 'suspended' ? audioContext.resume().catch(() => {}) : Promise.resolve();
+            const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+            if (!AudioContextClass) return Promise.resolve();
+            try {
+                audioContext = new AudioContextClass();
+                audioAnalyser = audioContext.createAnalyser();
+                audioAnalyser.fftSize = 1024;
+                audioSourceNode = audioContext.createMediaElementSource(audio);
+                audioSourceNode.connect(audioAnalyser);
+                audioAnalyser.connect(audioContext.destination);
+                return audioContext.resume().catch(() => {});
+            } catch (error) {
+                audioAnalyser = null;
+                drawAudioWaveform();
+                return Promise.resolve();
+            }
+        }
+
+        function drawAudioWaveform() {
+            const canvas = document.getElementById('audioWaveform');
+            if (!canvas) return;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return;
+            const width = canvas.clientWidth || 240;
+            const height = canvas.clientHeight || 24;
+            ctx.clearRect(0, 0, width, height);
+            ctx.strokeStyle = getComputedStyle(document.body).getPropertyValue('--theme-primary').trim() || '#818cf8';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            if (audioAnalyser && !document.getElementById('audioElement').paused) {
+                const data = new Uint8Array(audioAnalyser.fftSize);
+                audioAnalyser.getByteTimeDomainData(data);
+                const step = Math.max(1, Math.floor(data.length / width));
+                for (let x = 0; x < width; x++) {
+                    const sample = data[Math.min(data.length - 1, x * step)] / 128;
+                    const y = sample * height / 2;
+                    if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+                }
+            } else {
+                ctx.moveTo(0, height / 2);
+                ctx.lineTo(width, height / 2);
+            }
+            ctx.stroke();
+            const audio = document.getElementById('audioElement');
+            if (audio && !audio.paused && !audio.ended) waveformFrame = requestAnimationFrame(drawAudioWaveform);
+            else waveformFrame = 0;
+        }
+
+        function startAudioWaveform() {
+            if (waveformFrame) cancelAnimationFrame(waveformFrame);
+            drawAudioWaveform();
+        }
+
         function setupAudioPlayer() {
             const input = document.getElementById('audioFilesInput');
             const player = document.getElementById('audioPlayer');
             const drop = document.getElementById('audioDropZone');
             const audio = document.getElementById('audioElement');
+            setupAudioWaveform();
             document.getElementById('audioAddBtn').addEventListener('click', () => input.click());
             const volume = document.getElementById('audioVolume');
             audio.volume = Number(volume.value);
@@ -2313,8 +2392,16 @@
             });
             document.getElementById('audioPrevBtn').addEventListener('click', () => { if (audioPlaylist.length) loadAudioTrack(audioIndex - 1, true); });
             document.getElementById('audioNextBtn').addEventListener('click', () => { if (audioPlaylist.length) loadAudioTrack(audioIndex + 1, true); });
-            audio.addEventListener('play', updateAudioTrackUI);
-            audio.addEventListener('pause', updateAudioTrackUI);
+            audio.addEventListener('play', () => {
+                ensureAudioAnalyser().finally(() => startAudioWaveform());
+                updateAudioTrackUI();
+            });
+            audio.addEventListener('pause', () => { updateAudioTrackUI(); drawAudioWaveform(); });
+            audio.addEventListener('error', () => {
+                const status = document.getElementById('audioStatus');
+                if (status) status.textContent = 'Não foi possível reproduzir este arquivo';
+                drawAudioWaveform();
+            });
             audio.addEventListener('ended', () => { if (audioIndex < audioPlaylist.length - 1) loadAudioTrack(audioIndex + 1, true); });
             audio.addEventListener('loadedmetadata', () => { document.getElementById('audioDuration').textContent = formatAudioTime(audio.duration); });
             audio.addEventListener('timeupdate', () => {
@@ -2323,6 +2410,15 @@
             });
             document.getElementById('audioSeek').addEventListener('input', e => {
                 if (Number.isFinite(audio.duration) && audio.duration > 0) audio.currentTime = Number(e.target.value) / 1000 * audio.duration;
+            });
+            document.addEventListener('keydown', e => {
+                if (e.code !== 'Space' || e.repeat || e.ctrlKey || e.altKey || e.metaKey) return;
+                const target = e.target;
+                const tag = target && target.tagName ? target.tagName.toLowerCase() : '';
+                if (target && (target.isContentEditable || ['input','textarea','select','button'].includes(tag))) return;
+                e.preventDefault();
+                if (audioIndex < 0) return;
+                if (audio.paused) audio.play().catch(() => {}); else audio.pause();
             });
         }
 
