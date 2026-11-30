@@ -2249,9 +2249,18 @@
                 });
                 const play = document.createElement('button');
                 play.type = 'button';
-                play.className = 'min-w-0 flex-1 text-left text-xs text-slate-200 truncate hover:text-white';
-                play.textContent = `${index + 1}. ${file.name}`;
-                play.title = `Reproduzir ${file.name}`;
+                play.className = 'min-w-0 flex-1 grid grid-cols-[minmax(0,1fr)_minmax(0,0.85fr)] gap-3 text-left text-xs hover:text-white';
+                play.innerHTML = '';
+                const titleCell = document.createElement('span');
+                titleCell.className = 'truncate text-slate-200';
+                titleCell.textContent = `${index + 1}. ${file._audioTitle || file.name.replace(/\\.[^.]+$/, '')}`;
+                titleCell.title = titleCell.textContent;
+                const albumCell = document.createElement('span');
+                albumCell.className = 'truncate text-indigo-300 text-right';
+                albumCell.textContent = `Tom: ${file._audioAlbum || '—'}`;
+                albumCell.title = albumCell.textContent;
+                play.append(titleCell, albumCell);
+                play.title = `Reproduzir ${file._audioTitle || file.name}`;
                 play.addEventListener('click', () => loadAudioTrack(index, true));
                 const remove = document.createElement('button');
                 remove.type = 'button';
@@ -2329,6 +2338,21 @@
             const valid = Array.from(files || []).filter(file => file.type.startsWith('audio/') || /\.(mp3|flac|wav|ogg|m4a|aac|opus)$/i.test(file.name));
             if (!valid.length) return;
             audioPlaylist.push(...valid);
+            valid.forEach(file => {
+                file._audioTitle = '';
+                file._audioAlbum = '';
+                if (window.jsmediatags && window.jsmediatags.read) {
+                    window.jsmediatags.read(file, {
+                        onSuccess: result => {
+                            const tags = result.tags || {};
+                            file._audioTitle = tags.title || '';
+                            file._audioAlbum = tags.album || '';
+                            renderAudioPlaylist();
+                        },
+                        onError: () => renderAudioPlaylist()
+                    });
+                }
+            });
             renderAudioPlaylist();
             document.getElementById('audioStatus').textContent = `${audioPlaylist.length} faixa(s) na fila`;
             if (audioIndex < 0) loadAudioTrack(0, false);
